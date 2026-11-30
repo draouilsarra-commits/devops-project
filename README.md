@@ -22,3 +22,4 @@ CI/CD project with Git/GitHub, Jenkins and Docker. App: small Flask API (`/` and
 2. Build and start your own Jenkins from `jenkins/Dockerfile`.
 3. Create your own GitHub token and your own Jenkins credential. Never share tokens.
 4. Copy `Jenkinsfile.pr` as a base for your Jenkinsfile.
+Pipeline 2: test du déclencheur sur push dev

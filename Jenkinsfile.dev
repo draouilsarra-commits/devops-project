@@ -1,0 +1,157 @@
+def VERSIONS = ['3.11', '3.12']
+
+// Lance un bloc en parallèle, une fois par version de Python
+def forEachVersion(List versions, Closure body) {
+  def branches = [:]
+  for (v in versions) {
+    def ver = v
+    branches["Python ${ver}"] = {
+      withEnv(["PYV=${ver}"]) { body() }
+    }
+  }
+  parallel branches
+}
+
+pipeline {
+  agent any
+  options {
+    timestamps()
+    timeout(time: 25, unit: 'MINUTES')
+  }
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+        sh 'git log -1 --oneline'
+      }
+    }
+
+    stage('Setup') {
+      steps {
+        sh '''
+          mkdir -p artifacts
+          chmod +x smoke_test.sh
+          docker --version
+        '''
+      }
+    }
+
+    stage('Build') {
+      steps {
+        script {
+          forEachVersion(VERSIONS) {
+            sh '''
+              mkdir -p artifacts/py$PYV
+              IMAGE=devops-app:dev-${BUILD_NUMBER}-py$PYV
+              if docker build --no-cache --build-arg PYTHON_VERSION=$PYV -t $IMAGE . > artifacts/py$PYV/build.log 2>&1; then
+                cat artifacts/py$PYV/build.log
+                docker tag $IMAGE devops-app:dev-latest-py$PYV
+                echo "BUILD Python $PYV: PASSED"
+              else
+                cat artifacts/py$PYV/build.log
+                echo "BUILD Python $PYV: FAILED"
+                exit 1
+              fi
+            '''
+          }
+        }
+      }
+    }
+
+    stage('Run (Docker)') {
+      steps {
+        script {
+          forEachVersion(VERSIONS) {
+            sh '''
+              IMAGE=devops-app:dev-${BUILD_NUMBER}-py$PYV
+              CONTAINER=devops-app-dev-${BUILD_NUMBER}-py$PYV
+              docker run -d --name $CONTAINER $IMAGE
+              IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $CONTAINER)
+              echo "Python $PYV - container IP: $IP"
+              for i in $(seq 1 20); do
+                curl -s -o /dev/null http://$IP:5000/health && break
+                sleep 1
+              done
+            '''
+          }
+        }
+      }
+    }
+
+    stage('Smoke Test') {
+      steps {
+        // Si le smoke test échoue, le stage devient rouge mais les stages suivants
+        // (archivage et nettoyage) s'exécutent quand même
+        catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+          script {
+            forEachVersion(VERSIONS) {
+              sh '''
+                CONTAINER=devops-app-dev-${BUILD_NUMBER}-py$PYV
+                IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $CONTAINER)
+                OUT=artifacts/py$PYV/smoke_result.txt
+                RC=0
+                ./smoke_test.sh http://$IP:5000 > $OUT 2>&1 || RC=$?
+                if [ $RC -eq 0 ]; then
+                  if curl -s http://$IP:5000/ | grep -q "Hello DevOps"; then
+                    echo "ROOT CHECK: PASSED" >> $OUT
+                  else
+                    echo "ROOT CHECK: FAILED" >> $OUT
+                    RC=1
+                  fi
+                fi
+                if [ $RC -eq 0 ]; then
+                  if curl -s http://$IP:5000/health | grep -q "$PYV"; then
+                    echo "VERSION CHECK: PASSED (Python $PYV)" >> $OUT
+                  else
+                    echo "VERSION CHECK: FAILED (expected Python $PYV)" >> $OUT
+                    RC=1
+                  fi
+                fi
+                echo "===== Smoke test Python $PYV ====="
+                cat $OUT
+                exit $RC
+              '''
+            }
+          }
+        }
+      }
+    }
+
+    stage('Archive Artifacts') {
+      steps {
+        sh '''
+          for v in 3.11 3.12; do
+            mkdir -p artifacts/py$v
+            docker logs devops-app-dev-${BUILD_NUMBER}-py$v > artifacts/py$v/container.log 2>&1 || true
+          done
+        '''
+        archiveArtifacts artifacts: 'artifacts/**', allowEmptyArchive: true
+      }
+    }
+
+    stage('Cleanup') {
+      steps {
+        sh '''
+          for v in 3.11 3.12; do
+            docker rm -f devops-app-dev-${BUILD_NUMBER}-py$v || true
+            docker rmi -f devops-app:dev-${BUILD_NUMBER}-py$v || true
+          done
+        '''
+      }
+    }
+  }
+
+  // Filet de sécurité : s'exécute même si un stage plus haut a échoué
+  post {
+    always {
+      writeFile file: 'artifacts/pipeline_report.txt', text: "Job: ${env.JOB_NAME}\nBuild: #${env.BUILD_NUMBER}\nBranch: ${env.BRANCH_NAME}\nResult: ${currentBuild.currentResult}\nPython versions: 3.11, 3.12\n"
+      archiveArtifacts artifacts: 'artifacts/**', allowEmptyArchive: true
+      sh '''
+        for v in 3.11 3.12; do
+          docker rm -f devops-app-dev-${BUILD_NUMBER}-py$v || true
+          docker rmi -f devops-app:dev-${BUILD_NUMBER}-py$v || true
+        done
+      '''
+    }
+  }
+}

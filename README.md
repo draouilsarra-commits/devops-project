@@ -18,8 +18,4 @@ CI/CD project with Git/GitHub, Jenkins and Docker. App: small Flask API (`/` and
 - Pipeline 3: `Jenkinsfile.tag`, a versioned build on tag `vX.Y.Z` with archived artifacts
 
 ## How to start
-1. Clone the repo and run `git checkout dev`.
-2. Build and start your own Jenkins from `jenkins/Dockerfile`.
-3. Create your own GitHub token and your own Jenkins credential. Never share tokens.
-4. Copy `Jenkinsfile.pr` as a base for your Jenkinsfile.
-Pipeline 2: test du déclencheur sur push dev
+1.
